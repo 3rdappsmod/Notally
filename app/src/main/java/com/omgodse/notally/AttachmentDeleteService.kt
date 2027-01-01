@@ -13,7 +13,9 @@ import androidx.core.content.IntentCompat
 import com.omgodse.notally.miscellaneous.IO
 import com.omgodse.notally.room.Attachment
 import com.omgodse.notally.room.Audio
+import com.omgodse.notally.room.Converters
 import com.omgodse.notally.room.Image
+import com.omgodse.notally.room.NotallyDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.MainScope
@@ -61,12 +63,13 @@ class AttachmentDeleteService : Service() {
                 val audioRoot = IO.getExternalAudioDirectory(application)
                 do {
                     val attachments = channel.receive()
+                    val sharedFiles = getFilesInUse()
                     attachments.forEachIndexed { index, attachment ->
                         val file = when (attachment) {
                             is Audio -> if (audioRoot != null) File(audioRoot, attachment.name) else null
                             is Image -> if (imageRoot != null) File(imageRoot, attachment.name) else null
                         }
-                        if (file != null && file.exists()) {
+                        if (file != null && file.name !in sharedFiles && file.exists()) {
                             file.delete()
                         }
                         builder.setContentText(getString(R.string.count, index + 1, attachments.size))
@@ -78,6 +81,18 @@ class AttachmentDeleteService : Service() {
                 stopSelf()
             }
         }
+    }
+
+    /**
+     * Copies of a note refer to the same files as the original, so a file must stay for as
+     * long as any note still shows it. Callers update the database before starting this service.
+     */
+    private fun getFilesInUse(): Set<String> {
+        val baseNoteDao = NotallyDatabase.getDatabase(application).getBaseNoteDao()
+        val names = HashSet<String>()
+        baseNoteDao.getAllImages().forEach { json -> Converters.jsonToImages(json).mapTo(names) { image -> image.name } }
+        baseNoteDao.getAllAudios().forEach { json -> Converters.jsonToAudios(json).mapTo(names) { audio -> audio.name } }
+        return names
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

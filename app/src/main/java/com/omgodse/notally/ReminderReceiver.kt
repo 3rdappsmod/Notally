@@ -117,6 +117,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 Type.LIST -> MakeList::class.java
             }
             val intent = Intent(context, clazz)
+            // Return to an editor that already shows the note instead of stacking a second one.
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
             intent.putExtra(Constants.SelectedBaseNote, baseNote.id)
             Operations.embedIntentExtras(intent)
             val onClick = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)

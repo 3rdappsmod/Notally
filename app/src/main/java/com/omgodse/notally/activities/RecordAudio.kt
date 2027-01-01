@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -102,8 +103,9 @@ class RecordAudio : AppCompatActivity() {
     }
 
     private fun stopRecording(service: AudioRecordService) {
-        service.stop()
-        setResult(RESULT_OK)
+        if (service.stop()) {
+            setResult(RESULT_OK)
+        } else Toast.makeText(this, R.string.something_went_wrong, Toast.LENGTH_LONG).show()
         finish()
     }
 

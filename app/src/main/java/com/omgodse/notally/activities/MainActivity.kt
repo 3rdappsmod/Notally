@@ -80,6 +80,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The process may have been killed while the user was choosing where to save the file.
+        if (model.currentFile == null) {
+            model.currentFile = savedInstanceState?.getString(CURRENT_FILE)?.let { path -> File(path) }
+        }
         enableEdgeToEdge()
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -92,6 +96,11 @@ class MainActivity : AppCompatActivity() {
         setupActionMode()
         setupNavigation()
         setupSearch()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(CURRENT_FILE, model.currentFile?.path)
     }
 
     private fun setupInsets() {
@@ -457,5 +466,9 @@ class MainActivity : AppCompatActivity() {
         binding.EnterSearchKeyword.doAfterTextChanged { text ->
             model.updateSearchKeyword(requireNotNull(text).trim().toString())
         }
+    }
+
+    companion object {
+        private const val CURRENT_FILE = "CURRENT_FILE"
     }
 }
