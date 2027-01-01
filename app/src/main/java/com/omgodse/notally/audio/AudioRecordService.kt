@@ -16,6 +16,7 @@ import com.omgodse.notally.audio.Status.PAUSED
 import com.omgodse.notally.audio.Status.READY
 import com.omgodse.notally.audio.Status.RECORDING
 import com.omgodse.notally.miscellaneous.IO
+import com.omgodse.notally.miscellaneous.Operations
 
 class AudioRecordService : Service() {
 
@@ -102,9 +103,19 @@ class AudioRecordService : Service() {
         manager.notify(2, buildNotification())
     }
 
-    fun stop() {
-        recorder.stop()
+    /** Returns false when nothing usable was recorded, e.g. if stopped right after starting. */
+    fun stop(): Boolean {
+        val recorded = try {
+            recorder.stop()
+            true
+        } catch (exception: RuntimeException) {
+            // MediaRecorder reports a missing audio track this way; the file is unplayable.
+            Operations.log(application, exception)
+            IO.getTempAudioFile(this).delete()
+            false
+        }
         stopSelf()
+        return recorded
     }
 
     fun getBase(): Long {
