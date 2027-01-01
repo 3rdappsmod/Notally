@@ -159,10 +159,34 @@ abstract class NotallyActivity(private val type: Type) : AppCompatActivity() {
     private var pendingEditorState: Bundle? = null
 
     // Activity results may arrive while a recreated editor is still loading from Room.
-    private fun afterInitialization(action: () -> Unit) {
+    private fun afterInitialization(action: suspend () -> Unit) {
         lifecycleScope.launch {
             initialization?.join()
             action()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        afterInitialization {
+            if (finishingNote) return@afterInitialization
+            when (model.reloadIfChangedElsewhere()) {
+                NotallyModel.StoredChange.NONE -> {}
+                // Every view, including the folder dependent menu, is set up again from the model.
+                NotallyModel.StoredChange.RELOADED -> recreate()
+                NotallyModel.StoredChange.DELETED -> finish()
+            }
+        }
+    }
+
+    // A widget or reminder opened a note while this editor was already at the top.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        afterInitialization {
+            val id = intent.getLongExtra(Constants.SelectedBaseNote, 0L)
+            if (id == 0L || id != model.id || finishingNote) {
+                startActivity(Intent(intent).setClass(this, javaClass).setFlags(0))
+            }
         }
     }
 

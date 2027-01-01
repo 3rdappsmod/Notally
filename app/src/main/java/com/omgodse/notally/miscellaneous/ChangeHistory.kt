@@ -28,6 +28,12 @@ class ChangeHistory(private val onStackChanged: (Int) -> Unit = {}) {
         onStackChanged(stackPointer)
     }
 
+    fun clear() {
+        changeStack.clear()
+        stackPointer = -1
+        onStackChanged(stackPointer)
+    }
+
     fun canUndo() = stackPointer >= 0
     fun canRedo() = stackPointer + 1 < changeStack.size
 }

@@ -48,6 +48,7 @@ import com.omgodse.notally.room.SpanRepresentation
 import com.omgodse.notally.room.Type
 import com.omgodse.notally.widget.WidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -70,6 +71,10 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
 
     private val persistenceMutex = Mutex()
     private var deleted = false
+
+    // The row as this editor last read or wrote it. A different row in the database
+    // means that a widget or another editor has changed the note since.
+    private var storedNote: BaseNote? = null
 
     var id = 0L
     var folder = Folder.NOTES
@@ -342,7 +347,9 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
         persistenceMutex.withLock {
             if (deleted) return@withLock
             if (reminder.value != null) {
-                baseNoteDao.updateReminder(id, null)
+                val modified = System.currentTimeMillis()
+                baseNoteDao.updateReminder(id, null, modified)
+                storedNote = storedNote?.copy(reminder = null, modifiedTimestamp = modified)
                 ReminderReceiver.deleteReminders(app, manager, listOf(id))
                 reminder.value = null
             }
@@ -353,7 +360,9 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
         persistenceMutex.withLock {
             if (deleted) return@withLock
             ensureBaseNoteExists()
-            baseNoteDao.updateReminder(id, reminder)
+            val modified = System.currentTimeMillis()
+            baseNoteDao.updateReminder(id, reminder, modified)
+            storedNote = storedNote?.copy(reminder = reminder, modifiedTimestamp = modified)
             this@NotallyModel.reminder.value = reminder
             // Schedule only after the row and its real ID have been persisted.
             ReminderReceiver.setReminder(app, manager, id, reminder.timestamp)
@@ -371,24 +380,7 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
 
             if (baseNote != null) {
                 this.id = id
-                folder = baseNote.folder
-                color.value = baseNote.color
-
-                title = baseNote.title
-                pinned.value = baseNote.pinned
-                timestamp = baseNote.timestamp
-                modifiedTimestamp = baseNote.modifiedTimestamp
-
-                labels.value = ArrayList(baseNote.labels)
-
-                body = baseNote.body.applySpans(baseNote.spans)
-
-                items.clear()
-                items.addAll(baseNote.items.map { it.copy() })
-
-                images.value = baseNote.images
-                audios.value = baseNote.audios
-                reminder.value = baseNote.reminder
+                load(baseNote)
             } else {
                 isNewNote = true
                 Toast.makeText(app, R.string.cant_find_note, Toast.LENGTH_LONG).show()
@@ -399,10 +391,60 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
         persistenceMutex.withLock { ensureBaseNoteExists() }
     }
 
+    private fun load(baseNote: BaseNote) {
+        storedNote = baseNote
+        folder = baseNote.folder
+        color.value = baseNote.color
+
+        title = baseNote.title
+        pinned.value = baseNote.pinned
+        timestamp = baseNote.timestamp
+        modifiedTimestamp = baseNote.modifiedTimestamp
+
+        labels.value = ArrayList(baseNote.labels)
+
+        body = baseNote.body.applySpans(baseNote.spans)
+
+        items.clear()
+        items.addAll(baseNote.items.map { it.copy() })
+
+        images.value = baseNote.images
+        audios.value = baseNote.audios
+        reminder.value = baseNote.reminder
+    }
+
+    enum class StoredChange { NONE, RELOADED, DELETED }
+
+    /**
+     * Editors save when they leave the screen, so a row that differs from [storedNote] when
+     * one returns was written by a widget or another editor. Load it, or the next save would
+     * silently put the old contents back.
+     */
+    suspend fun reloadIfChangedElsewhere(): StoredChange = persistenceMutex.withLock {
+        val known = storedNote
+        if (deleted || known == null) return@withLock StoredChange.NONE
+        val stored = withContext(Dispatchers.IO) { baseNoteDao.get(id) }
+        when (stored) {
+            known -> StoredChange.NONE
+            null -> {
+                deleted = true
+                StoredChange.DELETED
+            }
+            else -> {
+                load(stored)
+                // Undoing across someone else's change would revert that change too.
+                history.clear()
+                StoredChange.RELOADED
+            }
+        }
+    }
+
     // Call only while holding persistenceMutex; Room dispatches suspend writes off main.
     private suspend fun ensureBaseNoteExists() {
         if (id == 0L) {
-            id = baseNoteDao.insert(getBaseNote())
+            val note = getBaseNote()
+            id = baseNoteDao.insert(note)
+            storedNote = note.copy(id = id)
         }
     }
 
@@ -432,12 +474,16 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
             deleted = true
             return@withLock 0L
         }
-        val note = getBaseNote()
-        val previous = withContext(Dispatchers.IO) { baseNoteDao.get(id) }
-        modifiedTimestamp = if (previous != null && note.copy(modifiedTimestamp = previous.modifiedTimestamp) == previous) {
-            previous.modifiedTimestamp
-        } else maxOf(System.currentTimeMillis(), (previous?.modifiedTimestamp ?: modifiedTimestamp) + 1)
-        baseNoteDao.insert(getBaseNote())
+        // Rotation cancels this save. Once started, finish it so storedNote matches the row.
+        withContext(NonCancellable) {
+            val note = getBaseNote()
+            val previous = withContext(Dispatchers.IO) { baseNoteDao.get(id) }
+            modifiedTimestamp = if (previous != null && note.copy(modifiedTimestamp = previous.modifiedTimestamp) == previous) {
+                previous.modifiedTimestamp
+            } else maxOf(System.currentTimeMillis(), (previous?.modifiedTimestamp ?: modifiedTimestamp) + 1)
+            val saved = getBaseNote()
+            baseNoteDao.insert(saved).also { storedNote = saved }
+        }
     }
 
     private fun isEmpty(): Boolean {
@@ -456,13 +502,19 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun updateImages() = persistenceMutex.withLock {
         if (deleted) return@withLock
         ensureBaseNoteExists()
-        baseNoteDao.updateImages(id, images.value)
+        val saved = images.value
+        val modified = System.currentTimeMillis()
+        baseNoteDao.updateImages(id, saved, modified)
+        storedNote = storedNote?.copy(images = saved.map { it.copy() }, modifiedTimestamp = modified)
     }
 
     private suspend fun updateAudios() = persistenceMutex.withLock {
         if (deleted) return@withLock
         ensureBaseNoteExists()
-        baseNoteDao.updateAudios(id, audios.value)
+        val saved = audios.value
+        val modified = System.currentTimeMillis()
+        baseNoteDao.updateAudios(id, saved, modified)
+        storedNote = storedNote?.copy(audios = saved.map { it.copy() }, modifiedTimestamp = modified)
     }
 
 

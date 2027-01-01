@@ -89,7 +89,8 @@ class WidgetProvider : AppWidgetProvider() {
         val id = originalIntent.getLongExtra(Constants.SelectedBaseNote, 0)
         val intent = Intent(context, clazz)
         intent.putExtra(Constants.SelectedBaseNote, id)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // SINGLE_TOP returns to an editor that already shows the note instead of stacking a second one.
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         context.startActivity(intent)
     }
 

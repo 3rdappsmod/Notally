@@ -3,7 +3,10 @@ package com.omgodse.notally.viewmodels
 import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
+import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Spanned
+import android.text.style.StyleSpan
 import com.omgodse.notally.miscellaneous.Constants
 import com.omgodse.notally.room.*
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +78,56 @@ class NotallyModelTest {
         assertTrue(reopened.items.single().checked)
         reopened.saveNote()
         assertTrue(requireNotNull(dao.get(model.id)).items.single().checked)
+    }
+
+    @Test
+    fun editorLeftOpenLoadsChangesMadeElsewhereInsteadOfOverwritingThem() = runTest {
+        model.type = Type.LIST
+        model.setState(0)
+        model.items.add(ListItem("task", false))
+        model.recordEditorChange(model.editorState(), model.editorState().copy(title = "undoable"))
+        model.saveNote()
+        val dao = database.getBaseNoteDao()
+        dao.updateChecked(model.id, 0, true, "task")
+        assertEquals(NotallyModel.StoredChange.RELOADED, model.reloadIfChangedElsewhere())
+        assertTrue(model.items.single().checked)
+        assertFalse(model.history.canUndo())
+        model.saveNote(discardEmptyDraft = true)
+        assertTrue(requireNotNull(dao.get(model.id)).items.single().checked)
+        assertEquals(NotallyModel.StoredChange.NONE, model.reloadIfChangedElsewhere())
+    }
+
+    @Test
+    fun ownChangesAreNotMistakenForChangesMadeElsewhere() = runTest {
+        model.setState(0)
+        assertEquals(NotallyModel.StoredChange.NONE, model.reloadIfChangedElsewhere())
+        model.title = "  title  "
+        model.body.append("bold text  ")
+        model.body.setSpan(StyleSpan(Typeface.BOLD), 0, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        model.labels.value = arrayListOf("label")
+        model.images.value = listOf(Image("image.png", "image/png"))
+        model.audios.value = listOf(Audio("audio.m4a", 1000, 1))
+        model.saveNote()
+        assertEquals(NotallyModel.StoredChange.NONE, model.reloadIfChangedElsewhere())
+        model.setReminder(Reminder(System.currentTimeMillis() + 60000, Frequency.DAILY)).join()
+        assertEquals(NotallyModel.StoredChange.NONE, model.reloadIfChangedElsewhere())
+        model.deleteReminder().join()
+        assertEquals(NotallyModel.StoredChange.NONE, model.reloadIfChangedElsewhere())
+        // Unsaved text stays untouched, as on rotation.
+        model.body.append("unsaved")
+        assertEquals(NotallyModel.StoredChange.NONE, model.reloadIfChangedElsewhere())
+        assertEquals("bold text  unsaved", model.body.toString())
+    }
+
+    @Test
+    fun noteDeletedElsewhereIsNotRecreatedByTheEditorLeftOpen() = runTest {
+        model.setState(0)
+        model.title = "deleted elsewhere"
+        model.saveNote()
+        database.getBaseNoteDao().delete(model.id)
+        assertEquals(NotallyModel.StoredChange.DELETED, model.reloadIfChangedElsewhere())
+        model.saveNote(discardEmptyDraft = true)
+        assertTrue(database.getBaseNoteDao().getAllNotes().isEmpty())
     }
 
     @Test
