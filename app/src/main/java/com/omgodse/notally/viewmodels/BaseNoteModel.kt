@@ -418,15 +418,23 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
 
     fun writeCurrentFileToUri(uri: Uri) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val output = app.contentResolver.openOutputStream(uri) as FileOutputStream
-                output.channel.truncate(0)
-                val input = FileInputStream(requireNotNull(currentFile))
-                input.copyTo(output)
-                input.close()
-                output.close()
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val output = app.contentResolver.openOutputStream(uri) as FileOutputStream
+                    output.channel.truncate(0)
+                    // The exported file is in the cache, which the system may have cleared by now.
+                    val input = FileInputStream(requireNotNull(currentFile))
+                    input.copyTo(output)
+                    input.close()
+                    output.close()
+                    true
+                } catch (exception: Exception) {
+                    Operations.log(app, exception)
+                    false
+                }
             }
-            Toast.makeText(app, R.string.saved_to_device, Toast.LENGTH_LONG).show()
+            val message = if (saved) R.string.saved_to_device else R.string.something_went_wrong
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
         }
     }
 
